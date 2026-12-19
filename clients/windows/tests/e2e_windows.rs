@@ -124,6 +124,68 @@ fn fixture() -> Fixture {
     }
 }
 
+#[test]
+fn live_locates_and_clicks_only_the_fixture_button() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::lines::Button;
+    use freefall_client_core::plan::PlannedEvent;
+    use windows::Win32::UI::WindowsAndMessaging::{HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos};
+    win::init().unwrap();
+    let fx = fixture();
+    let mut ax = win::ax::WinAx::new(false).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let target = loop {
+        if let Ok(t) = win::find_target("freefall-fixture")
+            && t.pid == fx.pid
+        {
+            break t;
+        }
+        assert!(Instant::now() < deadline, "fixture missing");
+        std::thread::sleep(Duration::from_millis(80));
+    };
+    let hwnd = win::probe::windows()
+        .into_iter()
+        .map(|(h, _)| win::probe::hwnd(h))
+        .find(|h| win::probe::pid_of(*h) == fx.pid)
+        .unwrap();
+    // SAFETY: only show the test window, without taking focus from the user.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
+        )
+        .unwrap();
+    }
+    assert!(ax.locate_in_window(hwnd, "Press me", "field").is_none());
+    let hit = ax
+        .locate_in_window(hwnd, "Press me", "button")
+        .expect("visible fixture button");
+    let values: Vec<f64> = hit.split_whitespace().map(|v| v.parse().unwrap()).collect();
+    let mut b = win::backends(Some(target), false).unwrap();
+    let click = [
+        PlannedEvent::MouseMove {
+            x: values[0],
+            y: values[1],
+        },
+        PlannedEvent::MouseDown { button: Button::Left },
+        PlannedEvent::MouseUp { button: Button::Left },
+    ];
+    b.input.post(&click, Mode::Drive, Some(target)).unwrap();
+    assert!(
+        fx.out
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .starts_with("pressed name=")
+    );
+}
+
 /// Records every tree the real backend returns.
 struct RecordingAx {
     inner: Box<dyn Accessibility>,

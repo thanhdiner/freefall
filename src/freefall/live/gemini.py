@@ -132,9 +132,11 @@ class GeminiLiveBackend:
                 err = msg["error"]
                 yield LiveEvent("error", text=str(err.get("status") or err.get("code") or "error"))
                 continue
-            call = msg.get("toolCall")
+            call = msg.get("toolCall") or msg.get("tool_call")
             if isinstance(call, dict):
-                for fc in call.get("functionCalls") or []:
+                for fc in call.get("functionCalls") or call.get("function_calls") or []:
+                    if not isinstance(fc, dict) or not isinstance(fc.get("name"), str):
+                        continue
                     yield LiveEvent(
                         "tool_call", call_id=str(fc.get("id", "")), name=fc.get("name", ""), args=fc.get("args") or {}
                     )

@@ -889,6 +889,13 @@ class Session:
         )
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
             b.hints.append(BACKGROUND_HINT)
+        if planning and self.mode == "drive" and not self.private_capture and self.platform == "windows":
+            b.hints.append(
+                "Windows desktop: choose the appropriate app yourself. To launch an installed app, "
+                "press win alone and wait for a fresh frame. Search Start by app name and verify the "
+                "result is the intended app before selecting it. Use alt+tab to switch windows. "
+                "Verify the foreground window before typing. Do not use a shell or Run dialog."
+            )
         if planning and self.draw_notes:
             b.hints.extend(self.draw_notes)
             self.draw_notes = []
@@ -1259,6 +1266,11 @@ class Session:
         backend = None
         try:
             backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
+            # Realtime adapters negotiate audio in session.update, before connect.
+            if hasattr(backend, "speak"):
+                backend.speak = speak
+            if getattr(backend, "vendor", None) == "openai" and cfg.stt_language == "vi":
+                backend.transcription_language = "vi"
             grounder = None
             if cfg.grounder:
                 try:
@@ -1271,6 +1283,11 @@ class Session:
             resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
             agent = LiveAgent(self, backend, resolver, decider, speak=speak)
             await agent.start()
+        except asyncio.CancelledError:
+            if backend is not None:
+                with suppress(Exception):
+                    await backend.close()
+            raise
         except Exception as exc:
             # Say why (no key, a dead proxy) instead of a bare "cannot start".
             # redact() scrubs URL credentials and the proxy passwords in use.

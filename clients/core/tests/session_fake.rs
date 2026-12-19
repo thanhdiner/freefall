@@ -899,3 +899,32 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
     let once = ["key_down shift", "key_up shift"];
     assert_eq!(posted, [once, once].concat(), "never `press a`");
 }
+
+#[test]
+fn voice_approvals_are_per_command_and_expire_at_task_end() {
+    let (mut client, mut brain, _) = session(Mode::Drive, false);
+    client.cfg.drive_consent = true;
+    client.voice_session(|s| s == "approved once", |_| {}).unwrap();
+    brain.expect("memory.set");
+    for (active, summary, seconds, expected) in [
+        (false, "approved once", 60, false),
+        (true, "approved once", 60, true),
+        (true, "different action", 60, false),
+        (true, "approved once", 0, false),
+        (false, "approved once", 60, false),
+    ] {
+        client.voice_active(active);
+        brain.say(
+            "confirm.request",
+            json!({"confirm_id":"k", "summary":summary,"countdown_s":seconds}),
+        );
+        client.pump(T).unwrap();
+        assert_eq!(brain.expect("confirm.reply")["approved"], expected);
+    }
+    brain.say(
+        "computer.commands",
+        json!({"cmds":[{"cmd_id":"late","line":"press return"}]}),
+    );
+    assert!(client.pump(T).is_err());
+    assert!(brain.idle());
+}

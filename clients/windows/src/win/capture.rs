@@ -342,6 +342,10 @@ fn intersect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
 }
 
 impl Capture for WinCapture {
+    fn pause(&mut self) {
+        self.streams.clear();
+    }
+
     fn refresh(&mut self) {
         self.refresh_layout();
     }

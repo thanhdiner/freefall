@@ -52,14 +52,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
+    // Desktop Drive uses a separate, interactive path after binding a private target.
     if a.mode == Mode::Drive {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
     }
@@ -159,7 +152,19 @@ pub fn run_with_output(
     a: &Args,
     backends: Backends,
     hooks: RunHooks,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    run_interactive(client_name, a, backends, hooks, output, false)
+}
+
+/// The interactive caller obtains consent after binding the private process.
+pub fn run_interactive(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
+    hooks: RunHooks,
     mut output: impl FnMut(String),
+    consent: bool,
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
     if a.text.is_some() && a.seconds == 0 {
@@ -184,6 +189,12 @@ pub fn run_with_output(
             binding: hooks.target,
             name: name.clone(),
         };
+    }
+    if a.mode == Mode::Drive {
+        if a.private.is_none() || a.text.is_none() || !consent {
+            return Err("Drive cancelled: explicit consent and a private target are required".into());
+        }
+        cfg.drive_consent = true;
     }
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
@@ -271,6 +282,18 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn interactive_drive_needs_both_consent_and_binding() {
+        let mut a = parse_args(&s(&["--text", "demo"])).unwrap();
+        a.mode = Mode::Drive;
+        for (private, consent) in [(false, true), (true, false)] {
+            a.private = private.then(|| "fixture".to_string());
+            let backend = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
+            let err = run_interactive("test", &a, backend, RunHooks::fake(), |_| {}, consent).unwrap_err();
+            assert!(err.contains("Drive cancelled"), "{err}");
+        }
     }
 
     #[test]

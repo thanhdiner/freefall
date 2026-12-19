@@ -399,6 +399,8 @@ pub struct AxQuery {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct TaskUpdated {
+    #[serde(default)]
+    pub origin: Option<String>,
     pub task_id: Value,
     pub state: String,
     pub title: String,
