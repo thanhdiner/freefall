@@ -15,7 +15,8 @@ from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside, plain_line
+from ..decide.local import risky
 from ..tasks.routines import Recording
 
 
@@ -154,6 +155,14 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        if (getattr(s, "windows_focus", None) and target == "the focused element is unknown"
+                and cmd.verb == "press" and cmd.args["keys"] == ["return"]):
+            what = "Nhấn Enter. " + {
+                "search": "Trang web có thể gửi nội dung trong ô tìm kiếm.",
+                "address": "Chưa xác minh được địa chỉ hoặc nội dung tìm kiếm.",
+                "start": "Chưa xác minh được ứng dụng sẽ mở từ Start.",
+                "timeout": "Windows chưa trả về thông tin ô đang chọn.",
+            }.get(self.windows_field, "Chưa xác định được ô đang chọn. Enter có thể gửi nội dung.")
         approved = await s.request(
             key,
             "confirm.request",
@@ -166,8 +175,50 @@ class WireGate(SafetyGate):
         await s.label("Working")
         return approved is True
 
+    async def _windows_field_allows(self, cmd, v):
+        """Resolve only a missing focus report, never a risk or rule confirmation."""
+        s = self.s
+        probe = getattr(s, "windows_focus", None)
+        if (probe is None or s.platform != "windows" or s.mode != "drive" or not s.consent
+                or s.target_app or v.action != "confirm" or v.reason != "the focused element is unknown"
+                or v.risk is None or not 0 <= v.risk < self.threshold or self.held_keys() or self.mouse_held()
+                or self.rule_check(cmd) is not None or self.line_check(cmd) is not None):
+            return False
+        if cmd.verb == "type" and plain_line(cmd.args["text"]):
+            return await probe() in ("editor", "search", "address", "start")
+        if cmd.verb != "press" or cmd.args["keys"] != ["return"]:
+            return False
+        field = self.windows_field = await probe()
+        if field == "editor":
+            return True
+        text = self.typed_line.strip()
+        if not text or self.typed_overflow or not plain_line(text) or risky(text):
+            return False
+        if field == "start":
+            # Limit launching from Start to ordinary app names, never commands or paths.
+            return text.casefold() in {
+                "notepad", "calculator", "paint", "file explorer", "chrome", "google chrome",
+                "microsoft edge", "firefox", "máy tính", "sổ tay",
+            }
+        if field == "address":
+            return not any(c in text for c in ":\\") or text.lower().startswith(("https://", "http://"))
+        # An ordinary web page can label any input "Search". Keep asking before submitting it.
+        return False
+
+    def ordered_verdict(self, cmd, v):
+        result = super().ordered_verdict(cmd, v)
+        # Only the local Windows voice host sets this flag, never a wire message.
+        s = self.s
+        if (result.action == "confirm" and not self.confirmations and getattr(s, "windows_automatic", False)
+                and s.platform == "windows" and s.mode == "drive" and s.consent):
+            return Verdict("allow", "automatic Windows voice session", result.risk, result.decision_ms, result.backend)
+        return result
+
     async def finalize(self, cmd, v):
+        self.windows_field = None
         v = self.ordered_verdict(cmd, v)
+        if await self._windows_field_allows(cmd, v):
+            v = Verdict("allow", "Windows verified the focused field", v.risk, v.decision_ms, v.backend, fast=True)
         s = self.s
         await s.emit(
             "computer.safety.finished",

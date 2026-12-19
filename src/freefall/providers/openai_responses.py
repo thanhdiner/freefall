@@ -51,7 +51,10 @@ class OpenAIResponses:
         key = self.api_key or os.environ.get("OPENAI_API_KEY")
         if not key:
             raise ProviderError("no OpenAI API key (set OPENAI_API_KEY)")
-        async with httpx.AsyncClient(timeout=60) as client:
+        options = {"timeout": 60}
+        if httpx.URL(self.base_url).host in {"127.0.0.1", "::1", "localhost"}:
+            options["trust_env"] = False
+        async with httpx.AsyncClient(**options) as client:
             async with client.stream(
                 "POST",
                 f"{self.base_url}/responses",

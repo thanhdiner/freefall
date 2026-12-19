@@ -87,7 +87,13 @@ impl WinAx {
     }
 
     /// One cached element to the pure struct; its value read only when allowed.
-    fn read(&mut self, e: &IUIAutomationElement, under_password: bool, depth: usize) -> Result<UiaElement, String> {
+    fn read(
+        &mut self,
+        e: &IUIAutomationElement,
+        under_password: bool,
+        depth: usize,
+        names_only: bool,
+    ) -> Result<UiaElement, String> {
         // SAFETY: cached reads on an element from this thread's UIA client.
         unsafe {
             let control_type = e.CachedControlType().map(|c| c.0).unwrap_or(0); // unknown: "group", never listed as a control
@@ -112,13 +118,15 @@ impl WinAx {
                 ..Default::default()
             };
             self.store.push(e.clone());
-            if uia::reads_value(control_type, is_password, under_password)
+            if !names_only
+                && uia::reads_value(control_type, is_password, under_password)
                 && let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                 && let Ok(v) = p.CurrentValue()
             {
                 out.value = Some(uia::clip_value(&v.to_string()));
             }
-            if depth < MAX_DEPTH
+            if !(names_only && is_password)
+                && depth < MAX_DEPTH
                 && self.store.len() < MAX_NODES
                 && let Ok(children) = e.GetCachedChildren()
             {
@@ -128,12 +136,107 @@ impl WinAx {
                         break;
                     }
                     if let Ok(c) = children.GetElement(i) {
-                        let child = self.read(&c, under_password || is_password, depth + 1)?;
+                        let child = self.read(&c, under_password || is_password, depth + 1, names_only)?;
                         out.children.push(child);
                     }
                 }
             }
             Ok(out)
+        }
+    }
+
+    /// Match one visible control of the foreground window. Keep names and the tree local.
+    pub fn locate(&mut self, label: &str, role: &str) -> Option<String> {
+        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        // SAFETY: reading the foreground handle, checked again after the lookup.
+        unsafe {
+            let front = GetForegroundWindow();
+            let result = self.locate_in_window(front, label, role);
+            if front != GetForegroundWindow() {
+                return Some("changed".into());
+            }
+            result
+        }
+    }
+
+    pub fn locate_in_window(
+        &mut self,
+        front: windows::Win32::Foundation::HWND,
+        label: &str,
+        role: &str,
+    ) -> Option<String> {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GA_ROOT, GetAncestor, GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, WindowFromPoint,
+        };
+        self.store.clear();
+        let label = label.trim().to_lowercase();
+        if label.is_empty() {
+            return None;
+        }
+        // SAFETY: this worker owns its UIA client and only queries live windows.
+        unsafe {
+            let pid = probe::pid_of(front);
+            if pid == 0 {
+                return None;
+            }
+            let root = self.uia.ElementFromHandleBuildCache(front, &self.cache).ok()?;
+            let tree = self.read(&root, false, 0, true).ok()?;
+            if self.store.len() >= MAX_NODES {
+                return None;
+            }
+            let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+            let mut pending = vec![&tree];
+            let mut hit = None;
+            while let Some(node) = pending.pop() {
+                if node.is_password || node.process_id != pid {
+                    continue;
+                }
+                pending.extend(node.children.iter());
+                let kind = uia::role(node.control_type);
+                if !node.is_enabled
+                    || !matches!(
+                        kind,
+                        "button"
+                            | "field"
+                            | "link"
+                            | "tab"
+                            | "menuitem"
+                            | "row"
+                            | "checkbox"
+                            | "radio"
+                            | "combobox"
+                            | "cell"
+                    )
+                    || (role != "any" && role != kind)
+                    || node.name.trim().to_lowercase() != label
+                {
+                    continue;
+                }
+                let [left, top, w, h] = node.rect;
+                if w < 3 || h < 3 {
+                    continue;
+                }
+                let (x, y) = ((left + w / 2) as i32, (top + h / 2) as i32);
+                let pt = POINT { x, y };
+                if !(0..sw).contains(&x) || !(0..sh).contains(&y) || GetAncestor(WindowFromPoint(pt), GA_ROOT) != front
+                {
+                    continue;
+                }
+                let element = self.store.get(node.handle)?;
+                if element.CurrentIsOffscreen().ok()?.as_bool() {
+                    continue;
+                }
+                let actual = self.uia.ElementFromPoint(pt).ok()?;
+                if !self.uia.CompareElements(element, &actual).ok()?.as_bool() {
+                    continue;
+                }
+                if hit.is_some() {
+                    return Some("ambiguous".into());
+                }
+                hit = Some(format!("{x} {y} {sw} {sh}"));
+            }
+            hit
         }
     }
 
@@ -194,7 +297,7 @@ impl Accessibility for WinAx {
                 Ok(r) => r,
                 Err(_) => continue, // closed between the list and the read
             };
-            let mut e = self.read(&root, false, 0)?;
+            let mut e = self.read(&root, false, 0, false)?;
             map_rects(&mut e, region, frame);
             self.last.push(e);
         }

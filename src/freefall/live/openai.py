@@ -70,6 +70,7 @@ class OpenAIRealtimeBackend:
         self.silence_ms = silence_ms
         self.speak = speak
         self.transcribe = transcribe
+        self.transcription_language = ""
         self._ws = None
         self._cm = None
         self._lock = asyncio.Lock()
@@ -95,6 +96,8 @@ class OpenAIRealtimeBackend:
         }
         if self.transcribe:
             audio_in["transcription"] = {"model": self.transcribe}
+            if self.transcription_language:
+                audio_in["transcription"]["language"] = self.transcription_language
         session: dict[str, Any] = {
             "type": "realtime",
             "instructions": system,

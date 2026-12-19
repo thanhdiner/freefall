@@ -56,6 +56,7 @@ LANGUAGES = {
     "pl": "Polish",
     "tr": "Turkish",
     "uk": "Ukrainian",
+    "vi": "Vietnamese",
 }
 _CODE = re.compile(r"^[a-z]{2,3}$")
 

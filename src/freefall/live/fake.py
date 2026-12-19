@@ -66,7 +66,8 @@ class FakeLiveBackend:
         if self._quiet_s >= self.silence_s:
             self._speaking = False
             await self.q.put(LiveEvent("activity", active=False))
-            await self.q.put(LiveEvent("transcript_in", text=f"(utterance {self._utterance + 1})", final=True))
+            text = "Âm thanh mẫu" if self.model == "windows-check" else f"(utterance {self._utterance + 1})"
+            await self.q.put(LiveEvent("transcript_in", text=text, final=True))
             if self._utterance < len(self.script):
                 asyncio.get_running_loop().create_task(self._respond(self.script[self._utterance]))
             self._utterance += 1
@@ -103,4 +104,7 @@ class FakeLiveBackend:
 
 
 def create(model: str, config, silence_ms: int = 300, **kw) -> FakeLiveBackend:
+    if model == "windows-check":
+        kw["script"] = [[("windows_action", {"action": "start_menu"}),
+                         ("say", {"text": "Đã nhận âm thanh mẫu."})]]
     return FakeLiveBackend(model or "fixture", silence_ms=silence_ms, **kw)

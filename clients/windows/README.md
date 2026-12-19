@@ -56,11 +56,85 @@ has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the
 terminal running `freefall-windows`. The client says so before the first frame.
 
-Drive mode needs a consent UI the headless binary does not have, so
-`freefall-windows` refuses `--mode drive` today (TODO in
-`clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
-any OS and, on the Windows runner, by `tests/e2e_windows.rs`; none has run on
-a real desktop yet.
+## Windows voice preview
+
+From the source checkout, with Python 3.12 and Rust MSVC installed, run
+`clients/windows/desktop/setup.ps1` in PowerShell. This creates a local
+environment, downloads and verifies Whisper Small (~484 MB), builds the
+Rust client, runs offline tests and creates `Freefall Voice.lnk` in the
+repo root. This is separate from the published MSI.
+
+Open **Freefall Voice**. The microphone is off until you start a session
+or run the five-second microphone test.
+
+### Live voice and screen
+
+Live is selected at startup. Choose Gemini Live, OpenAI Realtime, or
+experimental Qwen. The editable model field starts with the repository
+default. Enter a key for that provider in the masked field. The app can
+also read GEMINI_API_KEY (or GOOGLE_API_KEY), OPENAI_API_KEY or
+DASHSCOPE_API_KEY. Keys are kept in memory and isolated per provider.
+Din Desk's Responses proxy cannot replace a Live WebSocket provider.
+
+**Toàn quyền trong phiên** is enabled by default for Live and Desktop.
+Starting a session with it checked authorizes desktop input without
+additional Freefall prompts, including sending, deleting and closing apps.
+Anyone near the mic can issue commands. Clear the checkbox before starting
+to restore permission and action prompts. Denied commands remain blocked.
+
+Click **Bắt đầu Live** to send microphone audio and images of the
+primary display to the selected service throughout the session, including
+quiet periods. Provider fees can accrue. The same provider handles visual
+targeting and delegated tasks. For named controls, Live first looks for a
+unique match in the foreground window using local Windows UI Automation.
+It checks the control under the point and refreshes the screen before input.
+Controls without recognizable names may still require visual targeting.
+Use headphones with **AI nói** enabled.
+Double Esc or **Dừng** ends the session. The local Whisper path is not
+used in Live. The separate **Thử Live offline** button simulates audio,
+screen, model and input. It does not test a real key or access your devices.
+
+### Turn-based voice
+
+Select Desktop and click **Bắt đầu phiên Desktop**. Approval lasts until you stop
+listening or the client exits. Anyone near the microphone can give commands.
+Desktop uses the primary display and can switch between applications.
+The agent can search Windows Start and use Alt+Tab. Keep the intended
+windows visible on the primary display. Elevated windows can block input.
+
+Speech ends after about 700 ms of silence. The mic pauses during final
+transcription and execution. The overlay shows draft text, recognized
+requests, action names and results. The session holds up to six recent
+task summaries for follow-ups for up to 30 minutes. Capture streams are
+closed between tasks. Use a blank document for testing.
+Double Esc or **Dừng** ends Desktop mode. Close the panel to exit.
+
+Demo, Dry-run, Background and Drive run one task per utterance. Optional
+Ctrl+Space records one utterance in these four modes.
+
+- Demo uses simulated frames, input and a scripted reply. No key required.
+- For real tasks, select Din Desk or DeepSeek Flash. Din Desk reads the
+  current Windows user's protected proxy settings, checks the listener and
+  routes Responses requests through the running Muse or Gemini proxy.
+  Change model or port in Din Desk and restart listening. The button
+  **Thử ảnh qua Din Desk** sends a synthetic image to the model even in
+  Demo. It never captures the screen. For DeepSeek, enter a separate key
+  or set DEEPSEEK_API_KEY.
+- In the non-Demo turn-based modes, the provider receives the transcript, screenshots
+  and interface context. A local proxy may forward these to a cloud model.
+  Audio stays on the machine. Anyone speaking nearby can trigger requests.
+- Dry-run sends real frames but doesn't act. Only leave the target empty
+  if you intend to share the entire primary display.
+- Background and Drive require a running target such as notepad. Both
+  ask before acting on each utterance. Drive binds a process before the
+  native prompt. Default No. Later confirmation requests remain denied.
+  This is experimental. Use a disposable document for testing. Real
+  desktop takeover and key release still need interactive verification.
+
+The ordinary CLI continues to refuse `--mode drive`. The voice launcher
+uses the interactive `--desktop --ask-drive` path with a private target
+and reads one request from stdin. Its local Brain checks the connecting
+process and only accepts one session.
 
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms

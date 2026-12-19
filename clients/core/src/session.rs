@@ -77,6 +77,11 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    // None for normal one-shot clients. A persistent client must be idle
+    // between utterances and must never accept late actions during that gap.
+    voice_active: Option<bool>,
+    ask_user: Option<fn(&str) -> bool>,
+    action_status: Option<fn(&str)>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -106,6 +111,9 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            voice_active: None,
+            ask_user: None,
+            action_status: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -176,6 +184,33 @@ impl<T: Transport> Client<T> {
             }
         }
         Err("no session.created from the brain".into())
+    }
+
+    pub fn voice_session(&mut self, ask: fn(&str) -> bool, action: fn(&str)) -> Result<(), String> {
+        self.voice_active = Some(false);
+        self.ask_user = Some(ask);
+        self.action_status = Some(action);
+        self.send(
+            ev::MEMORY_SET,
+            &json!({"text":"Vietnamese voice conversation on Windows. Respond in Vietnamese."}),
+        )
+    }
+
+    pub fn voice_active(&mut self, active: bool) {
+        if self.voice_active.is_some() {
+            self.voice_active = Some(active);
+            if !active {
+                self.queue.clear();
+                self.wake = None;
+                self.release_input();
+                self.b.capture.pause();
+                self.frames.clear();
+                self.log.clear();
+                self.said.clear();
+                self.labels.clear();
+                self.results.clear();
+            }
+        }
     }
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
@@ -316,11 +351,26 @@ impl<T: Transport> Client<T> {
             BrainEvent::Say(s) => self.said.push(s.text.clone()),
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
+                if self.voice_active == Some(false) {
+                    return Err("unexpected command outside voice task".into());
+                }
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                let approved = if let Some(ask) = self.ask_user {
+                    let before = Instant::now();
+                    self.voice_active == Some(true)
+                        && self.cfg.mode == Mode::Drive
+                        && self.cfg.drive_consent
+                        && !self.stopped
+                        && self.b.input.held().is_empty()
+                        && ask(&r.summary)
+                        && before.elapsed().as_secs_f64() < r.countdown_s.min(60.0)
+                        && self.poll_user()? == Decision::Ignore
+                } else {
+                    self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped
+                };
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -375,6 +425,9 @@ impl<T: Transport> Client<T> {
                     break;
                 }
                 self.wake = None;
+            }
+            if let Some(action) = self.action_status {
+                action(c.line.split_whitespace().next().unwrap_or(""));
             }
             let result = self.execute(&c);
             self.finished.push(result);
